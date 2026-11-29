@@ -23,7 +23,7 @@
  *               speaker route without a second virtual device of its own (its type 'vhaw', a
  *               mandatory companion of the default one in the iPhone X's routing tables) whose
  *               only port is this input; without it everything stays on the null port.
- *   "Actuator"  one output of one channel: the iPhone's Taptic Engine, on which iOS plays its
+ *   "Actuator"  one output of two channels: the iPhone's Taptic Engine, on which iOS plays its
  *               haptics as waveforms (through the chain 'd22_actuator_general'); its samples go to
  *               the kernel's motor driver, /dev/annibale-haptic (see actuator_write())
  *   "Codec"     one input of one channel: on an iPhone, the audio codec that the built-in
@@ -54,7 +54,6 @@
 #include <CoreFoundation/CoreFoundation.h>
 #include <CoreFoundation/CFPlugInCOM.h>
 #include <CoreAudioTypes/CoreAudioTypes.h>
-#include <dlfcn.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <math.h>
@@ -74,9 +73,6 @@ typedef UInt32 AudioObjectID;
 typedef struct {
 	UInt32 mSelector, mScope, mElement;
 } AudioObjectPropertyAddress;
-typedef struct {
-	UInt32 mSelector, mPropertyDataType, mQualifierDataType;
-} AudioServerPlugInCustomPropertyInfo;
 typedef struct {
 	AudioStreamBasicDescription mFormat;
 	AudioValueRange mSampleRateRange;
@@ -226,8 +222,7 @@ static struct device devices[] = {
 	{ .object = OBJECT_SPEAKER, .uid = CFSTR("Speaker"), .output = OBJECT_SPEAKER_OUTPUT, .input = OBJECT_SPEAKER_INPUT,
 	  .output_channels = ANNIBALE_AUDIO_CHANNELS, .input_channels = 2 },
 	{ .object = OBJECT_HAWKING, .uid = CFSTR("Hawking"), .input = OBJECT_HAWKING_INPUT, .input_channels = 1 },
-	{ .object = OBJECT_ACTUATOR, .uid = CFSTR("VirtualAudioDevice_Actuator"), .output = OBJECT_ACTUATOR_OUTPUT,
-	  .output_channels = 2 },
+	{ .object = OBJECT_ACTUATOR, .uid = CFSTR("Actuator"), .output = OBJECT_ACTUATOR_OUTPUT, .output_channels = 2 },
 	{ .object = OBJECT_CODEC, .uid = CFSTR("Codec"), .input = OBJECT_CODEC_INPUT, .input_channels = 1 },
 };
 #define DEVICES                 (sizeof(devices) / sizeof(devices[0]))
@@ -359,7 +354,7 @@ release(__unused void *driver)
 	return 1;
 }
 
-static void actuator_start_hal_id_resolver(void);
+static void actuator_initialize(void);
 
 static OSStatus
 initialize(__unused AudioServerPlugInDriverRef driver, AudioServerPlugInHostRef the_host)
@@ -379,7 +374,7 @@ initialize(__unused AudioServerPlugInDriverRef driver, AudioServerPlugInHostRef 
 		volume_to_kernel();
 		pthread_mutex_unlock(&lock);
 	}
-	actuator_start_hal_id_resolver();
+	actuator_initialize();
 	return 0;
 }
 
@@ -423,7 +418,6 @@ struct value {
 		AudioValueRange range;
 		AudioStreamBasicDescription format;
 		AudioStreamRangedDescription ranged;
-		AudioServerPlugInCustomPropertyInfo custom[4];
 	} u;
 };
 
@@ -709,9 +703,6 @@ property(AudioObjectID object, const AudioObjectPropertyAddress *address, UInt32
 			v.u.ranged.mSampleRateRange.mMinimum = v.u.ranged.mSampleRateRange.mMaximum = ANNIBALE_AUDIO_RATE;
 			v.size = sizeof(AudioStreamRangedDescription);
 			break;
-		}
-		if (v.size == 0 && !v.empty && object == OBJECT_ACTUATOR_OUTPUT) {
-			(void)actuator_stream_property(address, &v);
 		}
 	}
 #undef WORD
