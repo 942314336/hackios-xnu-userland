@@ -59,14 +59,17 @@ import sys
 # It needs no hardware we have not got, and it serves its clients whether or not it reaches a push courier,
 # which it never will: the courier wants a device identity rooted in the Secure Enclave this phone has not
 # got (apsd -> mobileactivationd, "Device is probably unactivated"), so the push itself stays out of reach.)
-# CommCenter runs, as com.apple.CommCenter-noncellular: launchd picks that variant by the device tree (no
-# "baseband" node), and the cellular plist is skipped below. Without it nothing answers
-# com.apple.commcenter.coretelephony.xpc, SpringBoard's SBTelephonyManager takes its call-control failure
-# path once a second and resets the idle timer each time ("TelephonyManager:UpdateSB"), so the screen
-# never dimmed or locked by itself (kernel-12377-lens2-w55..w59). On kernel-12377-lens2-w60 it ran for
-# minutes without a restart and auto-lock fired at 40, 42 and 60 s. It once crash-looped every fifteen
-# seconds on the missing AppleIPAppender and AppleBasebandPCI drivers; if that comes back, those two are
-# where it dies.
+# CommCenter has two plists with the same label, com.apple.CommCenter, and both are shipped: launchd loads
+# com.apple.CommCenter.plist when the device tree has a "baseband" node (_LimitLoadToDeviceTree) and
+# com.apple.CommCenter-noncellular.plist when it has none (_LimitLoadFromDeviceTree). The kernel makes that
+# node only with the boot argument bb=1, together with Apple's PCIe baseband services
+# (iokit/Kernel/AnnibaleBaseband.cpp in hackios-xnu-kernel); without bb=1 CommCenter runs non-cellular.
+# Without CommCenter nothing answers com.apple.commcenter.coretelephony.xpc, SpringBoard's
+# SBTelephonyManager takes its call-control failure path once a second and resets the idle timer each
+# time ("TelephonyManager:UpdateSB"), so the screen never dimmed or locked by itself
+# (kernel-12377-lens2-w55..w59). On kernel-12377-lens2-w60 it ran for minutes without a restart and
+# auto-lock fired at 40, 42 and 60 s. It once crash-looped every fifteen seconds on the missing
+# AppleIPAppender and AppleBasebandPCI drivers; if that comes back, those two are where it dies.
 # (four queries, answers of 159, 842, 200 and 107 bytes), and trustd, geod, maild, gamed, cloudd,
 # StocksWidget and nsurlsessiond all open TLS to Apple and Akamai (17.248.214.x, 17.253.39.x,
 # 2.16.56.93, 23.11.40.157, 95.100.176.233). "net_test: en0: flags 0x8802" was read 0.1 s into user
@@ -344,10 +347,6 @@ if rest:
     for directory, name in rest_jobs:
         label = name[:-len('.plist')]
         if not name.endswith('.plist') or label in labels or any(word in label for word in DENY):
-            continue
-        # The AppleBasebandPCI cellular plist carries CommCenter's label too; the noncellular one is the
-        # job for a device with no modem.
-        if label == 'com.apple.CommCenter':
             continue
         with open(f'{directory}/{name}', 'rb') as f:
             job = normalize_job_plist(plistlib.load(f), FEATURE_FLAGS)
