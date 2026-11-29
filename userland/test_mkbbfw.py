@@ -15,6 +15,8 @@ SCRIPT = Path(__file__).with_name("mkbbfw.py")
 HASH = "616E6E6962616C65" + "00" * 40
 FOLDER = Path(HASH) / "usr/local/standalone/firmware/Baseband/Mav25"
 LOADER = Path(__file__).resolve().parents[2] / "hackios-xnu-kernel/xnuloader/loader_05_layout_run_kernel.inc"
+SKELETON_EXTRA = Path(__file__).with_name("var.skel.extra")
+TEMPLATE = Path(__file__).resolve().parents[1] / "ios26/var.skel"   # made by ios26/full-system.py
 spec = importlib.util.spec_from_file_location("mkbbfw", SCRIPT)
 mkbbfw = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(mkbbfw)
@@ -45,7 +47,8 @@ class FirmwareFolderTest(unittest.TestCase):
             boot = Path(directory) / "boot"
             self.assertEqual(run(make_rootfs(directory), boot).returncode, 0)
             dest = boot / FOLDER
-            self.assertEqual({p.name for p in dest.iterdir()}, set(mkbbfw.PLISTS + mkbbfw.IMAGES))
+            self.assertEqual({p.name for p in dest.iterdir()},
+                             set(mkbbfw.PLISTS + mkbbfw.IMAGES) | {"restorexbl_sc.elf", "pt.mbn"})
             self.assertFalse((dest / "Info.plist").is_symlink())
             self.assertEqual(os.readlink(dest / "qdsp6sw.mbn"), "/private/var/annibale/baseband/Mav25/qdsp6sw.mbn")
 
@@ -53,7 +56,7 @@ class FirmwareFolderTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             rootfs, boot, out = make_rootfs(directory), Path(directory) / "boot", Path(directory) / "out"
             self.assertEqual(run(rootfs, boot, "--out", out, "--link", "/elsewhere").returncode, 0)
-            self.assertEqual(sorted(p.name for p in out.iterdir()), sorted(mkbbfw.IMAGES))
+            self.assertEqual(sorted(p.name for p in out.iterdir()), sorted(mkbbfw.IMAGES + ("restorexbl_sc.elf", "pt.mbn")))
             self.assertEqual(os.readlink(boot / FOLDER / "tz.mbn"), "/elsewhere/tz.mbn")
             self.assertEqual(run(rootfs, boot, "--copy").returncode, 0)
             self.assertEqual((boot / FOLDER / "tz.mbn").read_bytes(), b"\x7fELFtz.mbn")
@@ -67,6 +70,35 @@ class FirmwareFolderTest(unittest.TestCase):
             result = run(make_rootfs(directory, drop=("shrm.elf",)), Path(directory) / "boot")
             self.assertNotEqual(result.returncode, 0)
             self.assertIn("shrm.elf", result.stderr)
+
+    def test_prefs_carry_the_bbupdater_log_arguments(self):
+        with tempfile.TemporaryDirectory() as directory:
+            prefs, alone = Path(directory) / "prefs", Path(directory) / "alone"
+            self.assertEqual(run(make_rootfs(directory), Path(directory) / "boot", "--prefs", prefs).returncode, 0)
+            self.assertEqual(run("--prefs", alone).returncode, 0)
+            for where in (prefs, alone):
+                data = plistlib.loads((where / "com.apple.AppleBasebandManager.plist").read_bytes())
+                self.assertEqual(data, {"boot::debugArguments": "-l 0xffffffff -v 6 -B oslog"})
+
+    def test_data_volume_template_gives_the_prefs_to_wireless_by_host(self):
+        lines = [line.split("\t") for line in SKELETON_EXTRA.read_text().splitlines() if line and line[0] != "#"]
+        copy = [f for f in lines if f[0] == "f" and f[-1] == "/etc/" + mkbbfw.PREFS]
+        self.assertEqual(copy, [["f", "600", "25", "25", mkbbfw.PREFS_TARGET, "/etc/" + mkbbfw.PREFS]])
+        self.assertEqual(Path(mkbbfw.PREFS_TARGET).parent.name, "ByHost")
+        # init stops at the first directory it cannot make: every parent comes first, from the template or here
+        template = [line.split("\t") for line in TEMPLATE.read_text().splitlines()] if TEMPLATE.is_file() else []
+        made = {f[-1] for f in template if f[0] == "d"} | {"/private/var"}
+        for f in lines:
+            if f[0] == "d":
+                if template:
+                    self.assertIn(str(Path(f[-1]).parent), made, f[-1])
+                made.add(f[-1])
+        wireless = [f for f in lines if f[0] == "d" and f[-1].startswith("/private/var/wireless/")]
+        self.assertEqual({tuple(f[1:4]) for f in wireless}, {("755", "25", "25")})
+        self.assertIn(str(Path(mkbbfw.PREFS_TARGET).parent), made)
+        # build.sh writes the file into the root image before it makes the image
+        build = (Path(__file__).with_name("build.sh")).read_text()
+        self.assertLess(build.index("mkbbfw.py --prefs root/etc"), build.index("-o root$V.apfs"))
 
     @unittest.skipUnless(LOADER.is_file(), "the loader source is beside this repository only in the workspace")
     def test_hash_is_the_loaders(self):

@@ -340,6 +340,7 @@ PYINPUT
 	done >> root/etc/var.skel
 	printf 'd\t700\t501\t501\t/private/var/mobile/tmp\n' >> root/etc/var.skel
 	cat var.skel.extra >> root/etc/var.skel
+	python3 mkbbfw.py --prefs root/etc   # the image file the var.skel.extra line copies to _wireless's ByHost preferences
 
 	python3 - "$IOS/rootfs/System/Library/CoreServices/SystemVersion.plist" <<'PY'
 import pathlib, plistlib, sys
