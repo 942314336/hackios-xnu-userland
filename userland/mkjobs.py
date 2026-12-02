@@ -360,6 +360,9 @@ if rest:
         retained = {}
         if events.get('com.apple.xpc.activity'):
             retained['com.apple.xpc.activity'] = events['com.apple.xpc.activity']
+        # nsurlsessiond uses this event to wake weatherd for its background sessions.
+        if label == 'com.apple.weatherd' and events.get('com.apple.nsurlsessiond-events'):
+            retained['com.apple.nsurlsessiond-events'] = events['com.apple.nsurlsessiond-events']
         # dasd resolves the Photos fast-pass completion chain across these two jobs.
         if label in ('com.apple.cloudphotod', 'com.apple.mediaanalysisd'):
             fastpass = {name: task for name, task in events.get('com.apple.bg.system.task', {}).items()
