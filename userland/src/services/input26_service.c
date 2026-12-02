@@ -352,7 +352,7 @@ make_service(IOHIDEventSystemClientRef client, const char *product, int page, in
     return make_service_ext(client, product, page, usage, display, true);
 }
 
-/* touch_lat=1 samples at most 128 dispatched touch records. CPU values are
+/* touch_lat=1 samples at most 8192 dispatched touch records. CPU values are
  * cumulative times of this input thread, not HID callbacks or backboardd.
  * Query wall times are measured separately; CPU deltas still include portions
  * of the adjacent queries. The next sample reports the previous logging cost. */
@@ -440,7 +440,7 @@ send_touch(IOHIDServiceClientRef screen, const struct annibale_touch *t, uint64_
 	bool any = false;
     struct touch_timing timing, *sample = NULL;
 
-    if (touch_latency && latency_samples < 128) {
+    if (touch_latency && latency_samples < 8192) {
         latency_samples++;
         sample = &timing;
         touch_cpu_snapshot(&sample->cpu[0]);
@@ -653,7 +653,7 @@ input_run(void)
         uint64_t began = mach_absolute_time();
         latency_thread = mach_thread_self();
         uint64_t ended = mach_absolute_time();
-        say("tl: init thread_self_us %llu sample_limit 128\n", micros(ended - began));
+        say("tl: init thread_self_us %llu sample_limit 8192\n", micros(ended - began));
     }
     sleep(3);                       /* allow the HID event server to start */
     client = IOHIDEventSystemClientCreateWithType(NULL, HID_CLIENT_SIMPLE, NULL);

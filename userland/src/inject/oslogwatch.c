@@ -190,11 +190,15 @@ unlock_private_log(void)
 	say("oslog: trace privacy byte set; private payloads serialize");
 }
 
+#ifndef OSLOG_LEVEL
+#define OSLOG_LEVEL OS_LOG_TYPE_DEFAULT	/* compile with -DOSLOG_LEVEL=OS_LOG_TYPE_DEBUG for DEBUG coverage */
+#endif
+
 __attribute__((constructor)) static void
 oslog_start(void)
 {
 	unlock_private_log();
-	previous = os_log_set_hook(OS_LOG_TYPE_DEFAULT, ^(os_log_type_t type, os_log_message_t message) {
+	previous = os_log_set_hook(OSLOG_LEVEL, ^(os_log_type_t type, os_log_message_t message) {
 		if (previous != NULL)
 			previous(type, message);
 		forward(type, message);
