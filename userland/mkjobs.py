@@ -22,10 +22,9 @@ With --rest, the other jobs of iOS follow (their standard error on the console a
 only when named in OSLOG), and with them the "launch angels" (System/Library/LaunchAngels: the
 applications without an icon that draw parts of the system's own interface in a process of their
 own -- the wallpaper, the keyboard, the now playing controls -- and are reached through a Mach
-service like a daemon), but strictly on demand: whatever starts them by
-itself (RunAtLoad, KeepAlive) is taken out, so that launchd runs one only when a program asks
-for one of its Mach services. That is how an application finds the daemons it needs without
-all 490 of them being started at boot. Left out: jobs without Mach services (nothing could
+service like a daemon). These jobs retain their Mach services and XPC activities. The two Photos
+services also retain their native fast-pass tasks and scheduling criteria. RunAtLoad, KeepAlive
+and the remaining startup triggers are removed. Left out: jobs without Mach services (nothing could
 ever start them), jobs whose program will not be there at run time, and those in DENY, which
 drive hardware that is not there or do things nobody wants here.
 """
@@ -357,11 +356,20 @@ if rest:
         # XPC_ACTIVITY_CHECK_IN reads its criteria from them. With them taken out, osanalyticshelper's
         # check-in got no criteria dictionary and stopped in libxpc's xpc_dictionary_get_int64 each
         # time it started (docs/analysis/2026-11-09-crash-reports.md in the top-level repository).
-        activities = (job.get('LaunchEvents') or {}).get('com.apple.xpc.activity')
+        events = job.get('LaunchEvents') or {}
+        retained = {}
+        if events.get('com.apple.xpc.activity'):
+            retained['com.apple.xpc.activity'] = events['com.apple.xpc.activity']
+        # dasd resolves the Photos fast-pass completion chain across these two jobs.
+        if label in ('com.apple.cloudphotod', 'com.apple.mediaanalysisd'):
+            fastpass = {name: task for name, task in events.get('com.apple.bg.system.task', {}).items()
+                        if 'FastPassTask' in task.get('NonRepeatingTask', {})}
+            if fastpass:
+                retained['com.apple.bg.system.task'] = fastpass
         for key in startup_triggers:
             job.pop(key, None)
-        if activities:
-            job['LaunchEvents'] = {'com.apple.xpc.activity': activities}
+        if retained:
+            job['LaunchEvents'] = retained
         if label == 'com.apple.timed':
             job['RunAtLoad'] = True
             job['KeepAlive'] = {'SuccessfulExit': False}
@@ -384,4 +392,4 @@ if rest:
         with open(f'{dest}/{name}', 'wb') as f:
             plistlib.dump(job, f, fmt=plistlib.FMT_BINARY)
         count += 1
-    print(f'  ... and {count} more jobs, started on demand only')
+    print(f'  ... and {count} more on-demand jobs')

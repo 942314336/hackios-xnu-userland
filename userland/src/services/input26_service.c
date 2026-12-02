@@ -77,7 +77,7 @@ extern void IOHIDEventSetIntegerValue(IOHIDEventRef event, uint32_t field, CFInd
 #define HID_USAGE_CONSUMER_CONTROL      0x01
 #define HID_PAGE_APPLE_VENDOR           0xff00  /* kHIDPage_AppleVendor */
 #define HID_USAGE_APPLE_ALS             0x0004  /* kHIDUsage_AppleVendor_AmbientLightSensor */
-#define HID_USAGE_APPLE_PROXIMITY       0x0005  /* kHIDUsage_AppleVendor_ProximitySensor */
+#define HID_USAGE_APPLE_PROXIMITY       0x0008  /* 23G90 backboardd proximity service usage */
 #define HID_EVENT_TYPE_ALS              12      /* kIOHIDEventTypeAmbientLightSensor */
 #define HID_EVENT_TYPE_PROXIMITY        14      /* kIOHIDEventTypeProximity */
 #define HID_USAGE_POWER                 0x30    /* the lock button */
@@ -324,6 +324,17 @@ make_service_ext(IOHIDEventSystemClientRef client, const char *product, int page
     CFRelease(page_number);
     CFRelease(usage_number);
     CFRelease(zero);
+    if (page == HID_PAGE_APPLE_VENDOR && usage == HID_USAGE_APPLE_PROXIMITY) {
+        /* The 23G90 discrete proximity wrapper requires the top sensor (Placement = 1). */
+        CFNumberRef top = number(1);
+        if (!top) {
+            CFRelease(properties);
+            free(made);
+            return NULL;
+        }
+        CFDictionarySetValue(properties, CFSTR("Placement"), top);
+        CFRelease(top);
+    }
     service = IOHIDVirtualServiceClientCreateWithCallbacks(client, properties, &service_callbacks, NULL, made);
     if (service == NULL) {
         say("input26: registration failed for %s\n", product);
