@@ -21,7 +21,7 @@ git submodule update --init --recursive
 | `userland/var/`、`var.skel.extra` | `/private/var` 的默认内容 |
 | `ios26/` | `fetch.sh` 完整提取 iPhone 17 的 iOS 26.6.2 `os.dmg`、`systemos.dmg` 与 `appos.dmg`（IPSW 需另行下载），供 helper、launchd 任务生成和框架分析使用；`full-system.py` 生成元数据并校验提取状态 |
 | `tools/mk-mesa.sh`、`tools/mesa/` | Mesa 加本项目补丁。K90 用 26.2.5 与 `REBASE=26`，补丁说明见 [tools/mesa/rebase-26/README.md](tools/mesa/rebase-26/README.md) |
-| `tools/mesa/air/`、`tools/air/` | AIR 前端与它的检查。说明在 [docs/air.md](docs/air.md)（上游，英文），[docs/air-report.md](docs/air-report.md) 是 `tools/air/check.sh` 生成的报告 |
+| `tools/mesa/air/`、`tools/air/` | AIR 前端与检查工具。[AIR 设计记录](docs/air.md)和 [AIR 语料报告](docs/air-report.md)保留 iOS 16.5 的上游测量。报告可由 `tools/air/check.sh` 生成；当前 K90 验收单独记录。 |
 | `tools/apfs/` | 在电脑上写入和读取 APFS 镜像 |
 | `firmware-gen8/` | Adreno 830 固件，见 [firmware-gen8/README.md](firmware-gen8/README.md) |
 
