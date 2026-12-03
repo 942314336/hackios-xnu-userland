@@ -29,10 +29,25 @@ struct annibale_modem_user_status {
 	char     operator_name[32];
 };
 
-/* Live kernel cellular state cache (refreshed at most once every 2 seconds). */
+static bool
+annibale_read_modem_snapshot(struct annibale_modem_user_status *status)
+{
+	int fd = open("/dev/annibale-modem", O_RDONLY | O_NONBLOCK);
+	if (fd < 0) {
+		return false;
+	}
+	ssize_t size = read(fd, status, sizeof(*status));
+	close(fd);
+	return size == (ssize_t)sizeof(*status) && status->magic == 0x414e4e4du;
+}
+
+/* Reuse each snapshot for two seconds while the monotonic clock is available. */
 static pthread_mutex_t cell_cache_lock = PTHREAD_MUTEX_INITIALIZER;
 static struct {
-	time_t   last_poll;
+	struct timespec last_poll;
+	bool     polled;
+	bool     service_snapshot_valid;
+	bool     in_service;
 	int      modem_state;
 	int      bars;
 	int      sim_state;
@@ -46,16 +61,24 @@ static struct {
 static void
 annibale_refresh_cellular_state(void)
 {
-	time_t now = time(NULL);
+	struct timespec now;
 	size_t sz;
 	int val = 0;
 
 	pthread_mutex_lock(&cell_cache_lock);
-	if (now - cell_cache.last_poll < 2 && cell_cache.last_poll != 0) {
+	bool clock_ok = clock_gettime(CLOCK_MONOTONIC, &now) == 0;
+	if (clock_ok && cell_cache.polled &&
+	    (now.tv_sec - cell_cache.last_poll.tv_sec < 2 ||
+	    (now.tv_sec - cell_cache.last_poll.tv_sec == 2 && now.tv_nsec < cell_cache.last_poll.tv_nsec))) {
 		pthread_mutex_unlock(&cell_cache_lock);
 		return;
 	}
-	cell_cache.last_poll = now;
+	cell_cache.polled = clock_ok;
+	if (clock_ok) {
+		cell_cache.last_poll = now;
+	}
+	cell_cache.service_snapshot_valid = false;
+	cell_cache.in_service = false;
 	cell_cache.mcc = 0;
 	cell_cache.mnc = 0;
 
@@ -85,24 +108,23 @@ annibale_refresh_cellular_state(void)
 	}
 
 	/* Also read binary snapshot from /dev/annibale-modem when MCC/MNC or full status is available. */
-	int fd = open("/dev/annibale-modem", O_RDONLY | O_NONBLOCK);
-	if (fd >= 0) {
-		struct annibale_modem_user_status st;
-		if (read(fd, &st, sizeof(st)) == (ssize_t)sizeof(st) && st.magic == 0x414e4e4du) {
-			cell_cache.modem_state = (int)st.state;
-			cell_cache.bars = (int)(st.signal_bars <= 4 ? st.signal_bars : 4);
-			cell_cache.sim_state = (int)st.sim_state;
-			cell_cache.rsrp_dbm = st.rsrp_dbm;
-			cell_cache.mcc = st.mcc;
-			cell_cache.mnc = st.mnc;
-			if (st.rat[0] != '\0') {
-				strlcpy(cell_cache.rat, st.rat, sizeof(cell_cache.rat));
-			}
-			if (st.operator_name[0] != '\0') {
-				strlcpy(cell_cache.operator_name, st.operator_name, sizeof(cell_cache.operator_name));
-			}
+	struct annibale_modem_user_status st;
+	if (annibale_read_modem_snapshot(&st)) {
+		/* OFF can come from a disabled driver or from standalone SSR. */
+		cell_cache.service_snapshot_valid = st.state != 0;
+		cell_cache.in_service = (st.state == 5 || st.state == 6) && st.sim_state == 2 && st.reg_state == 1;
+		cell_cache.modem_state = (int)st.state;
+		cell_cache.bars = (int)(st.signal_bars <= 4 ? st.signal_bars : 4);
+		cell_cache.sim_state = (int)st.sim_state;
+		cell_cache.rsrp_dbm = st.rsrp_dbm;
+		cell_cache.mcc = st.mcc;
+		cell_cache.mnc = st.mnc;
+		if (st.rat[0] != '\0') {
+			strlcpy(cell_cache.rat, st.rat, sizeof(cell_cache.rat));
 		}
-		close(fd);
+		if (st.operator_name[0] != '\0') {
+			strlcpy(cell_cache.operator_name, st.operator_name, sizeof(cell_cache.operator_name));
+		}
 	}
 	if (cell_cache.modem_state < 4) {
 		cell_cache.bars = 0;
@@ -274,13 +296,13 @@ hooked_st_signal_bars(id self, SEL cmd)
 static unsigned long
 hooked_st_service_state(id self, SEL cmd)
 {
-	int state;
 	annibale_refresh_cellular_state();
 	pthread_mutex_lock(&cell_cache_lock);
-	state = cell_cache.modem_state;
+	bool valid = cell_cache.service_snapshot_valid;
+	bool in_service = cell_cache.in_service;
 	pthread_mutex_unlock(&cell_cache_lock);
-	if (state >= 4) {
-		return 2; /* STTelephonyServiceStateInService */
+	if (valid) {
+		return in_service ? 2 : 0; /* SystemStatus: Service / No Service. */
 	}
 	return orig_st_service_state ? ((unsigned long (*)(id, SEL))orig_st_service_state)(self, cmd) : 0;
 }
