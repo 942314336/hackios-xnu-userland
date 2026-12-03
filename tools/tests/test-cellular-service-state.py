@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
-"""Exercise the production SystemStatus hook with kernel snapshot fixtures."""
+"""Exercise production cellular hooks with kernel snapshot fixtures."""
 from pathlib import Path
 import subprocess
 import tempfile
 
 source = (Path(__file__).resolve().parents[2] / "userland/src/inject/inject_cellular.inc").read_text()
 abi = source[source.index("struct annibale_modem_user_status {"):source.index("/* CoreTelephony and SystemStatus read")]
+carrier_hook = source[source.index("static id\nhooked_ctcarrier_name("):source.index("static id\nhooked_ctcarrier_mcc(")]
 hook = source[source.index("static unsigned long\nhooked_st_service_state("):source.index("enum {\n\tCELL_HOOK_CARRIER")]
 fixture = r'''
 #include <assert.h>
@@ -22,8 +23,10 @@ fixture = r'''
 #define clock_gettime fixture_clock_gettime
 #define pthread_mutex_t int
 #define strlcpy fixture_strlcpy
+#define nil ((id)0)
 typedef void *id, *SEL;
 static unsigned long (*orig_st_service_state)(id, SEL);
+static id (*orig_ctcarrier_name)(id, SEL);
 static int open(const char *, int, ...);
 static ssize_t read(int, void *, size_t);
 static int close(int);
@@ -31,6 +34,8 @@ static time_t now = 10;
 static long nanos = 999000000;
 static bool clock_fails;
 static int locked;
+static int sysctl_modem_state = -1;
+static const char *sysctl_operator, *sysctl_rat;
 static time_t __attribute__((unused)) time(time_t *out) { (void)out; return now; }
 static int __attribute__((unused)) clock_gettime(int id, struct timespec *out) {
     assert(id == CLOCK_MONOTONIC);
@@ -38,11 +43,30 @@ static int __attribute__((unused)) clock_gettime(int id, struct timespec *out) {
     out->tv_sec = now; out->tv_nsec = nanos; return 0;
 }
 static int sysctlbyname(const char *name, void *buf, size_t *size, void *in, size_t in_size) {
-    (void)name; (void)buf; (void)size; (void)in; (void)in_size; return -1;
+    assert(in == NULL && in_size == 0);
+    if (strcmp(name, "kern.annibale.modem_state") == 0 && sysctl_modem_state >= 0) {
+        assert(*size == sizeof(sysctl_modem_state));
+        memcpy(buf, &sysctl_modem_state, *size);
+        return 0;
+    }
+    const char *value = NULL;
+    if (strcmp(name, "kern.annibale.cellular_operator") == 0) value = sysctl_operator;
+    if (strcmp(name, "kern.annibale.cellular_rat") == 0) value = sysctl_rat;
+    if (value == NULL) return -1;
+    size_t len = strlen(value) + 1;
+    assert(len <= *size);
+    memcpy(buf, value, len);
+    *size = len;
+    return 0;
 }
 static size_t strlcpy(char *out, const char *s, size_t cap) {
     size_t n = strlen(s); size_t copy = n < cap - 1 ? n : cap - 1;
     memcpy(out, s, copy); out[copy] = 0; return n;
+}
+static id nsstring_from_cstr(const char *s) {
+    static char text[32];
+    strlcpy(text, s, sizeof(text));
+    return text;
 }
 #define PTHREAD_MUTEX_INITIALIZER 0
 static void pthread_mutex_lock(int *lock) { assert(!*lock && !locked); *lock = locked = 1; }
@@ -64,6 +88,41 @@ static ssize_t __attribute__((unused)) read(int fd, void *out, size_t size) {
 }
 static int __attribute__((unused)) close(int fd) { assert(fd == fd_value); closes++; return 0; }
 static unsigned long original(id self, SEL cmd) { (void)self; (void)cmd; calls++; return 7; }
+static id original_carrier(id self, SEL cmd) { (void)self; (void)cmd; return "Native carrier"; }
+
+static void check_carrier_refresh(void) {
+    orig_ctcarrier_name = original_carrier;
+    now += 2;
+    snapshot.state = 5; snapshot.reg_state = 1;
+    snapshot.mcc = 123; snapshot.mnc = 45;
+    strcpy(snapshot.rat, "LTE");
+    strcpy(snapshot.operator_name, "Previous carrier");
+    assert(strcmp(hooked_ctcarrier_name(0, 0), "Previous carrier") == 0);
+
+    snapshot.state = 4; snapshot.reg_state = 0;
+    snapshot.mcc = 0; snapshot.mnc = 0;
+    strcpy(snapshot.rat, "None");
+    snapshot.operator_name[0] = '\0';
+    assert(strcmp(hooked_ctcarrier_name(0, 0), "Previous carrier") == 0);
+    now += 2;
+    assert(strcmp(hooked_ctcarrier_name(0, 0), "Native carrier") == 0);
+
+    sysctl_operator = "Previous carrier";
+    sysctl_rat = "LTE";
+    now += 2;
+    assert(strcmp(hooked_ctcarrier_name(0, 0), "Native carrier") == 0);
+    assert(strcmp(cell_cache.rat, "None") == 0);
+
+    fd_value = -1;
+    sysctl_modem_state = 5;
+    sysctl_operator = "Sysctl carrier";
+    orig_st_service_state = original;
+    now += 2;
+    assert(strcmp(hooked_ctcarrier_name(0, 0), "Sysctl carrier") == 0);
+    assert(cell_cache.modem_state == 5 && strcmp(cell_cache.rat, "LTE") == 0);
+    assert(hooked_st_service_state(0, 0) == 7);
+}
+
 int main(void) {
     orig_st_service_state = original;
     snapshot.state = 0; snapshot.sim_state = 0; snapshot.reg_state = 0;
@@ -109,13 +168,14 @@ int main(void) {
     clock_fails = false;
     assert(hooked_st_service_state(0, 0) == 0 && reads == 13);
     assert(hooked_st_service_state(0, 0) == 0 && reads == 13);
+    check_carrier_refresh();
 }
 '''
 with tempfile.TemporaryDirectory() as work:
     test = Path(work) / "cellular.c"
     exe = test.with_suffix("")
-    test.write_text(fixture + abi + hook + cases)
+    test.write_text(fixture + abi + carrier_hook + hook + cases)
     subprocess.run(["clang", "-std=c11", "-Wall", "-Wextra", "-Werror",
                     "-fsanitize=address,undefined", str(test), "-o", str(exe)], check=True)
     subprocess.run([str(exe)], check=True)
-print("PASS: production SystemStatus cellular service-state hook")
+print("PASS: production cellular service-state and carrier hooks")

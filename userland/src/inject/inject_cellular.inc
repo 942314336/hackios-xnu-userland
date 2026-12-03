@@ -122,9 +122,7 @@ annibale_refresh_cellular_state(void)
 		if (st.rat[0] != '\0') {
 			strlcpy(cell_cache.rat, st.rat, sizeof(cell_cache.rat));
 		}
-		if (st.operator_name[0] != '\0') {
-			strlcpy(cell_cache.operator_name, st.operator_name, sizeof(cell_cache.operator_name));
-		}
+		strlcpy(cell_cache.operator_name, st.operator_name, sizeof(cell_cache.operator_name));
 	}
 	if (cell_cache.modem_state < 4) {
 		cell_cache.bars = 0;

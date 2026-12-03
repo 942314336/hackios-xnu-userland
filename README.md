@@ -25,6 +25,8 @@ git submodule update --init --recursive
 | `tools/apfs/` | 在电脑上写入和读取 APFS 镜像 |
 | `firmware-gen8/` | Adreno 830 固件，见 [firmware-gen8/README.md](firmware-gen8/README.md) |
 
+独立基带模式下，SystemStatus 读取内核蜂窝快照显示服务状态。静默真机轮确认 `systemstatusd` 已载入 `01028a4` 的发布库。现行代码用有效快照中的空运营商名清除旧缓存，再由 `CTCarrier` 读取系统原结果。该修复已通过宿主和隔离 arm64e 链接。合成、真机载入和同轮服务状态显示仍待核对。实卡预配、网络注册、业务收发与 CommCenter 接管各有验收条件。[显示实现](userland/src/inject/inject_cellular.inc) · [顶层 P13 验收](https://github.com/iola1999/hackios-redmi-k90-annibale/blob/main/docs/analysis/2026-12-01-rca-p13-baseband-sahara-sbl.md#9-插卡状态nas-解析与后续验收)
+
 iOS 26 的 Metal 驱动在内核仓库的 `tools/userland-driver/`。根盘、Metal 驱动与 AIR 库的打包由顶层工作区的 `tools/k90auto/` 完成，见顶层 [k90auto 说明](https://github.com/iola1999/hackios-redmi-k90-annibale/blob/main/tools/k90auto/README.md)；Mesa 的 iOS 交叉构建见顶层 [Mesa 26.2.5 移植层](https://github.com/iola1999/hackios-redmi-k90-annibale/blob/main/docs/analysis/mesa-rebase-2026-10.md)。
 
 ## 3. 许可证
