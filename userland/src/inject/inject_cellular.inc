@@ -49,14 +49,14 @@ static struct {
 	bool     service_snapshot_valid;
 	bool     in_service;
 	int      modem_state;
-	int      bars;
+	int      bars; /* Negative when signal strength is unavailable. */
 	int      sim_state;
 	int      rsrp_dbm;
 	uint16_t mcc;
 	uint16_t mnc;
 	char     rat[16];
 	char     operator_name[32];
-} cell_cache = { .rsrp_dbm = -140 };
+} cell_cache;
 
 static void
 annibale_refresh_cellular_state(void)
@@ -73,14 +73,12 @@ annibale_refresh_cellular_state(void)
 		pthread_mutex_unlock(&cell_cache_lock);
 		return;
 	}
-	cell_cache.polled = clock_ok;
-	if (clock_ok) {
-		cell_cache.last_poll = now;
-	}
-	cell_cache.service_snapshot_valid = false;
-	cell_cache.in_service = false;
-	cell_cache.mcc = 0;
-	cell_cache.mnc = 0;
+	cell_cache = (__typeof__(cell_cache)){
+		.last_poll = clock_ok ? now : (struct timespec){0},
+		.polled = clock_ok,
+		.bars = -1,
+		.rsrp_dbm = -140,
+	};
 
 	sz = sizeof(val);
 	if (sysctlbyname("kern.annibale.modem_state", &val, &sz, NULL, 0) == 0) {
@@ -101,6 +99,8 @@ annibale_refresh_cellular_state(void)
 	sz = sizeof(cell_cache.operator_name) - 1;
 	if (sysctlbyname("kern.annibale.cellular_operator", cell_cache.operator_name, &sz, NULL, 0) == 0) {
 		cell_cache.operator_name[sz] = '\0';
+	} else {
+		cell_cache.operator_name[0] = '\0';
 	}
 
 	/* Also read binary snapshot from /dev/annibale-modem when MCC/MNC or full status is available. */
@@ -274,7 +274,7 @@ hooked_st_signal_bars(id self, SEL cmd)
 	state = cell_cache.modem_state;
 	bars = cell_cache.bars;
 	pthread_mutex_unlock(&cell_cache_lock);
-	if (state >= 4 || bars > 0) {
+	if (state >= 4 && bars >= 0) {
 		return (unsigned long)bars;
 	}
 	return orig_st_signal_bars ? ((unsigned long (*)(id, SEL))orig_st_signal_bars)(self, cmd) : 0;

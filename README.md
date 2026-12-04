@@ -25,6 +25,8 @@ git submodule update --init --recursive
 | `tools/apfs/` | 在电脑上写入和读取 APFS 镜像 |
 | `firmware-gen8/` | Adreno 830 固件，见 [firmware-gen8/README.md](firmware-gen8/README.md) |
 
+蜂窝缓存到期后，SystemStatus 和 CoreTelephony 只使用当次取得的字段。设备快照和 sysctl 均取不到字段时，调用系统原方法。宿主已验证两秒内复用和有效 sysctl 回退，标准 arm64e 构建通过。实机显示恢复待验。[用户态回归](tools/tests/test-cellular-service-state.py)
+
 独立基带模式（`bb=0`）下，SystemStatus 读取内核快照显示服务状态，有效快照中的空运营商名会清除旧缓存，随后由 `CTCarrier` 读取系统原结果。修复所在的 `c8f0b97` 已通过宿主、隔离 arm64e 链接和发布包读回，真机已确认 `systemstatusd` 载入该发布库。搭载同一发布库的候选中，状态栏裁剪仅显示 Wi-Fi 和电量，同次开机打开的原版设置主列表无「蜂窝网络」入口。打开设置前读到基带为 `QMI_READY`，此后又读到 5G 已注册。原版 CommCenter 接管仍待验收，界面服务状态仍须与同一时段的注册读数核对。[显示实现](userland/src/inject/inject_cellular.inc) · [发布库载入](https://github.com/iola1999/hackios-redmi-k90-annibale/blob/main/docs/analysis/2026-12-01-rca-p13-baseband-sahara-sbl.md#91-systemstatus-发布合成) · [顶层 P13 界面实测](https://github.com/iola1999/hackios-redmi-k90-annibale/blob/main/docs/analysis/2026-12-01-rca-p13-baseband-sahara-sbl.md#94-12-月-4-日的实体卡与注册读数)
 
 后续 CoreTelephony 制式候选的两个现有接口仅在同一内核快照确认 USIM 就绪、网络已注册且制式已知时提供项目制式值，保留系统原方法的结果与回退。候选已通过宿主检查、arm64e 签名和隔离辅助盘读回。用户态接口仍待真机验证。[顶层 P13 制式修复](https://github.com/iola1999/hackios-redmi-k90-annibale/blob/main/docs/analysis/2026-12-01-rca-p13-baseband-sahara-sbl.md#98-nas-制式与-coretelephony-显示)

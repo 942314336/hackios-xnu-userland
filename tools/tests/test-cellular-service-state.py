@@ -7,8 +7,9 @@ import tempfile
 source = (Path(__file__).resolve().parents[2] / "userland/src/inject/inject_cellular.inc").read_text()
 abi = source[source.index("struct annibale_modem_user_status {"):source.index("/* CoreTelephony and SystemStatus read")]
 carrier_hook = source[source.index("static id\nhooked_ctcarrier_name("):source.index("static id\nhooked_ctcarrier_mcc(")]
+voip_hook = source[source.index("static signed char\nhooked_ctcarrier_voip("):source.index("static const char *\nct_rat_constant_for_kernel_rat(")]
 rat_hooks = source[source.index("static const char *\nct_rat_constant_for_kernel_rat("):source.index("static unsigned long\nhooked_st_signal_bars(")]
-hook = source[source.index("static unsigned long\nhooked_st_service_state("):source.index("enum {\n\tCELL_HOOK_CARRIER")]
+hooks = source[source.index("static unsigned long\nhooked_st_signal_bars("):source.index("enum {\n\tCELL_HOOK_CARRIER")]
 fixture = r'''
 #include <assert.h>
 #include <fcntl.h>
@@ -27,7 +28,9 @@ fixture = r'''
 #define nil ((id)0)
 typedef void *id, *SEL, *Class;
 static unsigned long (*orig_st_service_state)(id, SEL);
+static unsigned long (*orig_st_signal_bars)(id, SEL);
 static id (*orig_ctcarrier_name)(id, SEL);
+static signed char (*orig_ctcarrier_voip)(id, SEL);
 static id (*orig_ctnetinfo_rat)(id, SEL);
 static id (*orig_ctnetinfo_svc_rat)(id, SEL);
 static int open(const char *, int, ...);
@@ -37,8 +40,9 @@ static time_t now = 10;
 static long nanos = 999000000;
 static bool clock_fails;
 static int locked;
-static int sysctl_modem_state = -1;
+static int sysctl_modem_state = -1, sysctl_bars = -1;
 static const char *sysctl_operator, *sysctl_rat;
+static bool sysctl_operator_copy_fails;
 static time_t __attribute__((unused)) time(time_t *out) { (void)out; return now; }
 static int __attribute__((unused)) clock_gettime(int id, struct timespec *out) {
     assert(id == CLOCK_MONOTONIC);
@@ -47,9 +51,12 @@ static int __attribute__((unused)) clock_gettime(int id, struct timespec *out) {
 }
 static int sysctlbyname(const char *name, void *buf, size_t *size, void *in, size_t in_size) {
     assert(in == NULL && in_size == 0);
-    if (strcmp(name, "kern.annibale.modem_state") == 0 && sysctl_modem_state >= 0) {
-        assert(*size == sizeof(sysctl_modem_state));
-        memcpy(buf, &sysctl_modem_state, *size);
+    int val = -1;
+    if (strcmp(name, "kern.annibale.modem_state") == 0) val = sysctl_modem_state;
+    if (strcmp(name, "kern.annibale.cellular_bars") == 0) val = sysctl_bars;
+    if (val >= 0) {
+        assert(*size == sizeof(val));
+        memcpy(buf, &val, *size);
         return 0;
     }
     const char *value = NULL;
@@ -60,6 +67,7 @@ static int sysctlbyname(const char *name, void *buf, size_t *size, void *in, siz
     assert(len <= *size);
     memcpy(buf, value, len);
     *size = len;
+    if (strcmp(name, "kern.annibale.cellular_operator") == 0 && sysctl_operator_copy_fails) return -1;
     return 0;
 }
 static size_t strlcpy(char *out, const char *s, size_t cap) {
@@ -106,6 +114,7 @@ static int __attribute__((unused)) close(int fd) { assert(fd == fd_value); close
 static unsigned long original(id self, SEL cmd) { (void)self; (void)cmd; calls++; return 7; }
 static id original_carrier(id self, SEL cmd) { (void)self; (void)cmd; return "Native carrier"; }
 static id original_rat(id self, SEL cmd) { (void)self; (void)cmd; return "Native RAT"; }
+static signed char original_voip(id self, SEL cmd) { (void)self; (void)cmd; return 0; }
 
 static void check_rat(const char *expected) {
     id rat = hooked_ctnetinfo_rat(0, 0);
@@ -200,6 +209,53 @@ static void check_carrier_refresh(void) {
     assert(hooked_st_service_state(0, 0) == 7);
 }
 
+static void check_display_refresh_failure(void) {
+    orig_st_signal_bars = original;
+    orig_ctcarrier_voip = original_voip;
+    fd_value = 17;
+    snapshot.state = 5; snapshot.sim_state = 2; snapshot.reg_state = 1;
+    snapshot.signal_bars = 4;
+    strcpy(snapshot.operator_name, "Prior snapshot carrier");
+    sysctl_modem_state = sysctl_bars = -1;
+    sysctl_operator = NULL;
+
+    now += 2;
+    assert(hooked_st_signal_bars(0, 0) == 4);
+    assert(strcmp(hooked_ctcarrier_name(0, 0), "Prior snapshot carrier") == 0);
+    assert(hooked_ctcarrier_voip(0, 0) == 1);
+
+    fd_value = -1;
+    now++;
+    assert(hooked_st_signal_bars(0, 0) == 4);
+    assert(strcmp(hooked_ctcarrier_name(0, 0), "Prior snapshot carrier") == 0);
+    now++;
+    assert(hooked_st_signal_bars(0, 0) == 7 && "Expired bars must fall back to SystemStatus");
+    assert(strcmp(hooked_ctcarrier_name(0, 0), "Native carrier") == 0);
+    assert(hooked_ctcarrier_voip(0, 0) == 0);
+
+    sysctl_modem_state = 5;
+    sysctl_bars = 2;
+    sysctl_operator = "Fresh sysctl carrier";
+    now += 2;
+    assert(hooked_st_signal_bars(0, 0) == 2);
+    assert(strcmp(hooked_ctcarrier_name(0, 0), "Fresh sysctl carrier") == 0);
+    assert(hooked_ctcarrier_voip(0, 0) == 1);
+
+    sysctl_bars = -1;
+    sysctl_operator = NULL;
+    now += 2;
+    assert(hooked_st_signal_bars(0, 0) == 7);
+    assert(strcmp(hooked_ctcarrier_name(0, 0), "Native carrier") == 0);
+    assert(hooked_ctcarrier_voip(0, 0) == 1);
+
+    sysctl_bars = 0;
+    sysctl_operator = "Incomplete sysctl carrier";
+    sysctl_operator_copy_fails = true;
+    now += 2;
+    assert(hooked_st_signal_bars(0, 0) == 0);
+    assert(strcmp(hooked_ctcarrier_name(0, 0), "Native carrier") == 0);
+}
+
 int main(void) {
     orig_st_service_state = original;
     snapshot.state = 0; snapshot.sim_state = 0; snapshot.reg_state = 0;
@@ -247,12 +303,13 @@ int main(void) {
     assert(hooked_st_service_state(0, 0) == 0 && reads == 13);
     check_carrier_refresh();
     check_rat_registration();
+    check_display_refresh_failure();
 }
 '''
 with tempfile.TemporaryDirectory() as work:
     test = Path(work) / "cellular.c"
     exe = test.with_suffix("")
-    test.write_text(fixture + abi + carrier_hook + rat_hooks + hook + cases)
+    test.write_text(fixture + abi + carrier_hook + voip_hook + rat_hooks + hooks + cases)
     subprocess.run(["clang", "-std=c11", "-Wall", "-Wextra", "-Werror",
                     "-fsanitize=address,undefined", str(test), "-o", str(exe)], check=True)
     subprocess.run([str(exe)], check=True)
