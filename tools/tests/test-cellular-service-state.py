@@ -7,6 +7,7 @@ import tempfile
 source = (Path(__file__).resolve().parents[2] / "userland/src/inject/inject_cellular.inc").read_text()
 abi = source[source.index("struct annibale_modem_user_status {"):source.index("/* CoreTelephony and SystemStatus read")]
 carrier_hook = source[source.index("static id\nhooked_ctcarrier_name("):source.index("static id\nhooked_ctcarrier_mcc(")]
+rat_hooks = source[source.index("static const char *\nct_rat_constant_for_kernel_rat("):source.index("static unsigned long\nhooked_st_signal_bars(")]
 hook = source[source.index("static unsigned long\nhooked_st_service_state("):source.index("enum {\n\tCELL_HOOK_CARRIER")]
 fixture = r'''
 #include <assert.h>
@@ -24,9 +25,11 @@ fixture = r'''
 #define pthread_mutex_t int
 #define strlcpy fixture_strlcpy
 #define nil ((id)0)
-typedef void *id, *SEL;
+typedef void *id, *SEL, *Class;
 static unsigned long (*orig_st_service_state)(id, SEL);
 static id (*orig_ctcarrier_name)(id, SEL);
+static id (*orig_ctnetinfo_rat)(id, SEL);
+static id (*orig_ctnetinfo_svc_rat)(id, SEL);
 static int open(const char *, int, ...);
 static ssize_t read(int, void *, size_t);
 static int close(int);
@@ -64,9 +67,22 @@ static size_t strlcpy(char *out, const char *s, size_t cap) {
     memcpy(out, s, copy); out[copy] = 0; return n;
 }
 static id nsstring_from_cstr(const char *s) {
-    static char text[32];
-    strlcpy(text, s, sizeof(text));
-    return text;
+    static char text[2][32];
+    static unsigned slot;
+    slot ^= 1;
+    strlcpy(text[slot], s, sizeof(text[slot]));
+    return text[slot];
+}
+static Class objc_getClass(const char *name) {
+    assert(strcmp(name, "NSDictionary") == 0);
+    return "NSDictionary";
+}
+static SEL sel_registerName(const char *name) { return (SEL)name; }
+static id objc_msgSend(id self, SEL selector, id value, id key) {
+    assert(strcmp(self, "NSDictionary") == 0);
+    assert(strcmp(selector, "dictionaryWithObject:forKey:") == 0);
+    assert(strcmp(key, "0000000100000001") == 0);
+    return value;
 }
 #define PTHREAD_MUTEX_INITIALIZER 0
 static void pthread_mutex_lock(int *lock) { assert(!*lock && !locked); *lock = locked = 1; }
@@ -89,6 +105,66 @@ static ssize_t __attribute__((unused)) read(int fd, void *out, size_t size) {
 static int __attribute__((unused)) close(int fd) { assert(fd == fd_value); closes++; return 0; }
 static unsigned long original(id self, SEL cmd) { (void)self; (void)cmd; calls++; return 7; }
 static id original_carrier(id self, SEL cmd) { (void)self; (void)cmd; return "Native carrier"; }
+static id original_rat(id self, SEL cmd) { (void)self; (void)cmd; return "Native RAT"; }
+
+static void check_rat(const char *expected) {
+    id rat = hooked_ctnetinfo_rat(0, 0);
+    if (expected == NULL) assert(rat == nil);
+    else assert(rat != nil && strcmp(rat, expected) == 0);
+    id service = hooked_ctnetinfo_svc_rat(0, 0);
+    if (expected == NULL) assert(service == nil);
+    else assert(service != nil && strcmp(service, expected) == 0);
+}
+
+static void check_rat_registration(void) {
+    fd_value = 17;
+    snapshot.state = 4; snapshot.sim_state = 2; snapshot.reg_state = 2;
+    strcpy(snapshot.rat, "5G");
+    now += 2;
+    check_rat(NULL);
+
+    snapshot.state = 5; snapshot.reg_state = 1;
+    strcpy(snapshot.rat, "Unknown");
+    now += 2;
+    check_rat(NULL);
+
+    strcpy(snapshot.rat, "LTE");
+    now += 2;
+    check_rat("CTRadioAccessTechnologyLTE");
+    snapshot.state = 6;
+    strcpy(snapshot.rat, "5G");
+    now += 2;
+    check_rat("CTRadioAccessTechnologyNR");
+    orig_ctnetinfo_svc_rat = original_rat;
+    assert(strcmp(hooked_ctnetinfo_svc_rat(0, 0), "Native RAT") == 0);
+    orig_ctnetinfo_svc_rat = NULL;
+
+    snapshot.reg_state = 3;
+    now += 2;
+    check_rat(NULL);
+    snapshot.reg_state = 1; snapshot.sim_state = 1;
+    now += 2;
+    check_rat(NULL);
+
+    snapshot.sim_state = 2;
+    snapshot.rat[0] = '\0';
+    now += 2;
+    check_rat(NULL);
+
+    orig_ctnetinfo_rat = orig_ctnetinfo_svc_rat = original_rat;
+    strcpy(snapshot.rat, "LTE");
+    now += 2;
+    assert(strcmp(hooked_ctnetinfo_rat(0, 0), "CTRadioAccessTechnologyLTE") == 0);
+
+    short_read = 1;
+    now += 2;
+    check_rat("Native RAT");
+
+    short_read = 0;
+    snapshot.state = 0;
+    now += 2;
+    check_rat("Native RAT");
+}
 
 static void check_carrier_refresh(void) {
     orig_ctcarrier_name = original_carrier;
@@ -119,7 +195,8 @@ static void check_carrier_refresh(void) {
     orig_st_service_state = original;
     now += 2;
     assert(strcmp(hooked_ctcarrier_name(0, 0), "Sysctl carrier") == 0);
-    assert(cell_cache.modem_state == 5 && strcmp(cell_cache.rat, "LTE") == 0);
+    assert(cell_cache.modem_state == 5);
+    check_rat(NULL);
     assert(hooked_st_service_state(0, 0) == 7);
 }
 
@@ -169,13 +246,14 @@ int main(void) {
     assert(hooked_st_service_state(0, 0) == 0 && reads == 13);
     assert(hooked_st_service_state(0, 0) == 0 && reads == 13);
     check_carrier_refresh();
+    check_rat_registration();
 }
 '''
 with tempfile.TemporaryDirectory() as work:
     test = Path(work) / "cellular.c"
     exe = test.with_suffix("")
-    test.write_text(fixture + abi + carrier_hook + hook + cases)
+    test.write_text(fixture + abi + carrier_hook + rat_hooks + hook + cases)
     subprocess.run(["clang", "-std=c11", "-Wall", "-Wextra", "-Werror",
                     "-fsanitize=address,undefined", str(test), "-o", str(exe)], check=True)
     subprocess.run([str(exe)], check=True)
-print("PASS: production cellular service-state and carrier hooks")
+print("PASS: production cellular service-state, carrier and RAT hooks")

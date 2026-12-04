@@ -1,7 +1,7 @@
 /*
  * inject_cellular.inc — CoreTelephony / SystemStatus live status integration
  * reading from /dev/annibale-modem
- * and kern.annibale.{modem_state,cellular_bars,cellular_rat,cellular_operator,cellular_sim_state}.
+ * and kern.annibale.{modem_state,cellular_bars,cellular_operator,cellular_sim_state}.
  * Included by src/inject_app.c.
  */
 
@@ -56,7 +56,7 @@ static struct {
 	uint16_t mnc;
 	char     rat[16];
 	char     operator_name[32];
-} cell_cache = { .rsrp_dbm = -140, .rat = "None" };
+} cell_cache = { .rsrp_dbm = -140 };
 
 static void
 annibale_refresh_cellular_state(void)
@@ -98,10 +98,6 @@ annibale_refresh_cellular_state(void)
 	if (sysctlbyname("kern.annibale.cellular_rsrp", &val, &sz, NULL, 0) == 0) {
 		cell_cache.rsrp_dbm = val;
 	}
-	sz = sizeof(cell_cache.rat) - 1;
-	if (sysctlbyname("kern.annibale.cellular_rat", cell_cache.rat, &sz, NULL, 0) == 0) {
-		cell_cache.rat[sz] = '\0';
-	}
 	sz = sizeof(cell_cache.operator_name) - 1;
 	if (sysctlbyname("kern.annibale.cellular_operator", cell_cache.operator_name, &sz, NULL, 0) == 0) {
 		cell_cache.operator_name[sz] = '\0';
@@ -119,16 +115,13 @@ annibale_refresh_cellular_state(void)
 		cell_cache.rsrp_dbm = st.rsrp_dbm;
 		cell_cache.mcc = st.mcc;
 		cell_cache.mnc = st.mnc;
-		if (st.rat[0] != '\0') {
-			strlcpy(cell_cache.rat, st.rat, sizeof(cell_cache.rat));
-		}
+		strlcpy(cell_cache.rat, st.rat, sizeof(cell_cache.rat));
 		strlcpy(cell_cache.operator_name, st.operator_name, sizeof(cell_cache.operator_name));
 	}
 	if (cell_cache.modem_state < 4) {
 		cell_cache.bars = 0;
 		cell_cache.mcc = 0;
 		cell_cache.mnc = 0;
-		strlcpy(cell_cache.rat, "None", sizeof(cell_cache.rat));
 		cell_cache.operator_name[0] = '\0';
 	}
 	pthread_mutex_unlock(&cell_cache_lock);
@@ -217,10 +210,7 @@ hooked_ctcarrier_voip(id self, SEL cmd)
 static const char *
 ct_rat_constant_for_kernel_rat(const char *rat)
 {
-	if (rat == NULL || rat[0] == '\0' || strcmp(rat, "None") == 0) {
-		return NULL;
-	}
-	if (strncmp(rat, "5G", 2) == 0 || strncmp(rat, "NR", 2) == 0) {
+	if (strcmp(rat, "5G") == 0 || strcmp(rat, "NR") == 0) {
 		return "CTRadioAccessTechnologyNR";
 	}
 	if (strcmp(rat, "3G") == 0 || strcmp(rat, "UMTS") == 0) {
@@ -229,21 +219,27 @@ ct_rat_constant_for_kernel_rat(const char *rat)
 	if (strcmp(rat, "GSM") == 0) {
 		return "CTRadioAccessTechnologyGSM";
 	}
-	return "CTRadioAccessTechnologyLTE";
+	if (strcmp(rat, "LTE") == 0) {
+		return "CTRadioAccessTechnologyLTE";
+	}
+	return NULL;
+}
+
+static const char *
+annibale_registered_ct_rat(void)
+{
+	annibale_refresh_cellular_state();
+	pthread_mutex_lock(&cell_cache_lock);
+	const char *ct_rat = cell_cache.in_service ? ct_rat_constant_for_kernel_rat(cell_cache.rat) : NULL;
+	pthread_mutex_unlock(&cell_cache_lock);
+	return ct_rat;
 }
 
 static id
 hooked_ctnetinfo_rat(id self, SEL cmd)
 {
-	int state;
-	char rat[sizeof(cell_cache.rat)];
-	annibale_refresh_cellular_state();
-	pthread_mutex_lock(&cell_cache_lock);
-	state = cell_cache.modem_state;
-	strlcpy(rat, cell_cache.rat, sizeof(rat));
-	pthread_mutex_unlock(&cell_cache_lock);
-	const char *ct_rat = ct_rat_constant_for_kernel_rat(rat);
-	if (state >= 4 && ct_rat != NULL) {
+	const char *ct_rat = annibale_registered_ct_rat();
+	if (ct_rat != NULL) {
 		return nsstring_from_cstr(ct_rat);
 	}
 	return orig_ctnetinfo_rat ? ((id (*)(id, SEL))orig_ctnetinfo_rat)(self, cmd) : nil;
@@ -256,15 +252,8 @@ hooked_ctnetinfo_svc_rat(id self, SEL cmd)
 	if (orig != nil) {
 		return orig;
 	}
-	int state;
-	char rat[sizeof(cell_cache.rat)];
-	annibale_refresh_cellular_state();
-	pthread_mutex_lock(&cell_cache_lock);
-	state = cell_cache.modem_state;
-	strlcpy(rat, cell_cache.rat, sizeof(rat));
-	pthread_mutex_unlock(&cell_cache_lock);
-	const char *ct_rat = ct_rat_constant_for_kernel_rat(rat);
-	if (state >= 4 && ct_rat != NULL) {
+	const char *ct_rat = annibale_registered_ct_rat();
+	if (ct_rat != NULL) {
 		Class dictCls = objc_getClass("NSDictionary");
 		id k = nsstring_from_cstr("0000000100000001");
 		id v = nsstring_from_cstr(ct_rat);
