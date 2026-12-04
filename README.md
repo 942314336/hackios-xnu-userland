@@ -31,6 +31,8 @@ git submodule update --init --recursive
 
 后续 CoreTelephony 制式候选的两个现有接口仅在同一内核快照确认 USIM 就绪、网络已注册且制式已知时提供项目制式值，保留系统原方法的结果与回退。候选已通过宿主检查、arm64e 签名和隔离辅助盘读回。用户态接口仍待真机验证。[顶层 P13 制式修复](https://github.com/iola1999/hackios-redmi-k90-annibale/blob/main/docs/analysis/2026-12-01-rca-p13-baseband-sahara-sbl.md#98-nas-制式与-coretelephony-显示)
 
+`CTCarrier.allowsVOIP` 保留系统原 getter。主 USIM 已选且等待 PIN1 的宿主回放通过，隔离 arm64e 库构建和签名检查通过。真机仍待只更换该库复核载入及返回值。[顶层 P13 验证范围](https://github.com/iola1999/hackios-redmi-k90-annibale/blob/main/docs/analysis/2026-12-01-rca-p13-baseband-sahara-sbl.md#98-nas-制式与-coretelephony-显示)
+
 iOS 26 的 Metal 驱动在内核仓库的 `tools/userland-driver/`。根盘、Metal 驱动与 AIR 库的打包由顶层工作区的 `tools/k90auto/` 完成，见顶层 [k90auto 说明](https://github.com/iola1999/hackios-redmi-k90-annibale/blob/main/tools/k90auto/README.md)；Mesa 的 iOS 交叉构建见顶层 [Mesa 26.2.5 移植层](https://github.com/iola1999/hackios-redmi-k90-annibale/blob/main/docs/analysis/mesa-rebase-2026-10.md)。
 
 ## 3. 许可证

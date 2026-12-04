@@ -131,7 +131,6 @@ annibale_refresh_cellular_state(void)
 static IMP orig_ctcarrier_name;
 static IMP orig_ctcarrier_mcc;
 static IMP orig_ctcarrier_mnc;
-static IMP orig_ctcarrier_voip;
 static IMP orig_ctnetinfo_rat;
 static IMP orig_ctnetinfo_svc_rat;
 static IMP orig_st_signal_bars;
@@ -191,20 +190,6 @@ hooked_ctcarrier_mnc(id self, SEL cmd)
 		return nsstring_from_cstr(buf);
 	}
 	return orig_ctcarrier_mnc ? ((id (*)(id, SEL))orig_ctcarrier_mnc)(self, cmd) : nil;
-}
-
-static signed char
-hooked_ctcarrier_voip(id self, SEL cmd)
-{
-	int state;
-	annibale_refresh_cellular_state();
-	pthread_mutex_lock(&cell_cache_lock);
-	state = cell_cache.modem_state;
-	pthread_mutex_unlock(&cell_cache_lock);
-	if (state >= 4) {
-		return 1;
-	}
-	return orig_ctcarrier_voip ? ((signed char (*)(id, SEL))orig_ctcarrier_voip)(self, cmd) : 1;
 }
 
 static const char *
@@ -312,7 +297,6 @@ watch_cellular_classes(void)
 		watch("CTCarrier", "carrierName", (IMP)hooked_ctcarrier_name, &orig_ctcarrier_name);
 		watch("CTCarrier", "mobileCountryCode", (IMP)hooked_ctcarrier_mcc, &orig_ctcarrier_mcc);
 		watch("CTCarrier", "mobileNetworkCode", (IMP)hooked_ctcarrier_mnc, &orig_ctcarrier_mnc);
-		watch("CTCarrier", "allowsVOIP", (IMP)hooked_ctcarrier_voip, &orig_ctcarrier_voip);
 		cell_hooks_mask |= CELL_HOOK_CARRIER;
 	}
 	if (!(cell_hooks_mask & CELL_HOOK_NETINFO) && objc_getClass("CTTelephonyNetworkInfo") != NULL) {

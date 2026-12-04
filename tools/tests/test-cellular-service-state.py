@@ -6,15 +6,16 @@ import tempfile
 
 source = (Path(__file__).resolve().parents[2] / "userland/src/inject/inject_cellular.inc").read_text()
 abi = source[source.index("struct annibale_modem_user_status {"):source.index("/* CoreTelephony and SystemStatus read")]
-carrier_hook = source[source.index("static id\nhooked_ctcarrier_name("):source.index("static id\nhooked_ctcarrier_mcc(")]
-voip_hook = source[source.index("static signed char\nhooked_ctcarrier_voip("):source.index("static const char *\nct_rat_constant_for_kernel_rat(")]
+originals = source[source.index("static IMP orig_ctcarrier_name;"):source.index("static id\nnsstring_from_cstr(")]
+carrier_hooks = source[source.index("static id\nhooked_ctcarrier_name("):source.index("static const char *\nct_rat_constant_for_kernel_rat(")]
 rat_hooks = source[source.index("static const char *\nct_rat_constant_for_kernel_rat("):source.index("static unsigned long\nhooked_st_signal_bars(")]
-hooks = source[source.index("static unsigned long\nhooked_st_signal_bars("):source.index("enum {\n\tCELL_HOOK_CARRIER")]
+hooks = source[source.index("static unsigned long\nhooked_st_signal_bars("):source.index("static void\napp_dyld_image_added(")]
 fixture = r'''
 #include <assert.h>
 #include <fcntl.h>
 #include <stdbool.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <string.h>
 #include <sys/types.h>
 #include <time.h>
@@ -27,12 +28,9 @@ fixture = r'''
 #define strlcpy fixture_strlcpy
 #define nil ((id)0)
 typedef void *id, *SEL, *Class;
-static unsigned long (*orig_st_service_state)(id, SEL);
-static unsigned long (*orig_st_signal_bars)(id, SEL);
-static id (*orig_ctcarrier_name)(id, SEL);
-static signed char (*orig_ctcarrier_voip)(id, SEL);
-static id (*orig_ctnetinfo_rat)(id, SEL);
-static id (*orig_ctnetinfo_svc_rat)(id, SEL);
+typedef void (*IMP)(void);
+static IMP carrier_voip;
+static unsigned carrier_fields;
 static int open(const char *, int, ...);
 static ssize_t read(int, void *, size_t);
 static int close(int);
@@ -82,8 +80,20 @@ static id nsstring_from_cstr(const char *s) {
     return text[slot];
 }
 static Class objc_getClass(const char *name) {
-    assert(strcmp(name, "NSDictionary") == 0);
-    return "NSDictionary";
+    assert(strcmp(name, "NSDictionary") == 0 || strcmp(name, "CTCarrier") == 0 ||
+        strcmp(name, "CTTelephonyNetworkInfo") == 0 || strcmp(name, "STTelephonyStatusDomainSIMInfo") == 0);
+    return (Class)name;
+}
+static void watch(const char *name, const char *selector, IMP replacement, IMP *original) {
+    if (strcmp(name, "CTCarrier") != 0) return;
+    if (strcmp(selector, "allowsVOIP") == 0) {
+        *original = carrier_voip;
+        carrier_voip = replacement;
+        return;
+    }
+    if (strcmp(selector, "carrierName") == 0) carrier_fields |= 1;
+    if (strcmp(selector, "mobileCountryCode") == 0) carrier_fields |= 2;
+    if (strcmp(selector, "mobileNetworkCode") == 0) carrier_fields |= 4;
 }
 static SEL sel_registerName(const char *name) { return (SEL)name; }
 static id objc_msgSend(id self, SEL selector, id value, id key) {
@@ -114,7 +124,22 @@ static int __attribute__((unused)) close(int fd) { assert(fd == fd_value); close
 static unsigned long original(id self, SEL cmd) { (void)self; (void)cmd; calls++; return 7; }
 static id original_carrier(id self, SEL cmd) { (void)self; (void)cmd; return "Native carrier"; }
 static id original_rat(id self, SEL cmd) { (void)self; (void)cmd; return "Native RAT"; }
-static signed char original_voip(id self, SEL cmd) { (void)self; (void)cmd; return 0; }
+static bool voip_allowed;
+static signed char original_voip(id self, SEL cmd) { (void)self; (void)cmd; return voip_allowed; }
+
+static void check_native_voip(void) {
+    carrier_voip = (IMP)original_voip;
+    fd_value = 17;
+    now += 2;
+    /* Selected USIM needs PIN1, QMI is ready, and NAS is searching. */
+    snapshot.state = 4; snapshot.sim_state = 1; snapshot.reg_state = 2;
+    watch_cellular_classes();
+    assert(carrier_fields == 7);
+    assert(!((signed char (*)(id, SEL))carrier_voip)(0, 0));
+    voip_allowed = true;
+    assert(((signed char (*)(id, SEL))carrier_voip)(0, 0));
+    assert(carrier_voip == (IMP)original_voip);
+}
 
 static void check_rat(const char *expected) {
     id rat = hooked_ctnetinfo_rat(0, 0);
@@ -144,7 +169,7 @@ static void check_rat_registration(void) {
     strcpy(snapshot.rat, "5G");
     now += 2;
     check_rat("CTRadioAccessTechnologyNR");
-    orig_ctnetinfo_svc_rat = original_rat;
+    orig_ctnetinfo_svc_rat = (IMP)original_rat;
     assert(strcmp(hooked_ctnetinfo_svc_rat(0, 0), "Native RAT") == 0);
     orig_ctnetinfo_svc_rat = NULL;
 
@@ -160,7 +185,7 @@ static void check_rat_registration(void) {
     now += 2;
     check_rat(NULL);
 
-    orig_ctnetinfo_rat = orig_ctnetinfo_svc_rat = original_rat;
+    orig_ctnetinfo_rat = orig_ctnetinfo_svc_rat = (IMP)original_rat;
     strcpy(snapshot.rat, "LTE");
     now += 2;
     assert(strcmp(hooked_ctnetinfo_rat(0, 0), "CTRadioAccessTechnologyLTE") == 0);
@@ -176,7 +201,7 @@ static void check_rat_registration(void) {
 }
 
 static void check_carrier_refresh(void) {
-    orig_ctcarrier_name = original_carrier;
+    orig_ctcarrier_name = (IMP)original_carrier;
     now += 2;
     snapshot.state = 5; snapshot.reg_state = 1;
     snapshot.mcc = 123; snapshot.mnc = 45;
@@ -201,7 +226,7 @@ static void check_carrier_refresh(void) {
     fd_value = -1;
     sysctl_modem_state = 5;
     sysctl_operator = "Sysctl carrier";
-    orig_st_service_state = original;
+    orig_st_service_state = (IMP)original;
     now += 2;
     assert(strcmp(hooked_ctcarrier_name(0, 0), "Sysctl carrier") == 0);
     assert(cell_cache.modem_state == 5);
@@ -210,8 +235,7 @@ static void check_carrier_refresh(void) {
 }
 
 static void check_display_refresh_failure(void) {
-    orig_st_signal_bars = original;
-    orig_ctcarrier_voip = original_voip;
+    orig_st_signal_bars = (IMP)original;
     fd_value = 17;
     snapshot.state = 5; snapshot.sim_state = 2; snapshot.reg_state = 1;
     snapshot.signal_bars = 4;
@@ -222,7 +246,6 @@ static void check_display_refresh_failure(void) {
     now += 2;
     assert(hooked_st_signal_bars(0, 0) == 4);
     assert(strcmp(hooked_ctcarrier_name(0, 0), "Prior snapshot carrier") == 0);
-    assert(hooked_ctcarrier_voip(0, 0) == 1);
 
     fd_value = -1;
     now++;
@@ -231,7 +254,6 @@ static void check_display_refresh_failure(void) {
     now++;
     assert(hooked_st_signal_bars(0, 0) == 7 && "Expired bars must fall back to SystemStatus");
     assert(strcmp(hooked_ctcarrier_name(0, 0), "Native carrier") == 0);
-    assert(hooked_ctcarrier_voip(0, 0) == 0);
 
     sysctl_modem_state = 5;
     sysctl_bars = 2;
@@ -239,14 +261,12 @@ static void check_display_refresh_failure(void) {
     now += 2;
     assert(hooked_st_signal_bars(0, 0) == 2);
     assert(strcmp(hooked_ctcarrier_name(0, 0), "Fresh sysctl carrier") == 0);
-    assert(hooked_ctcarrier_voip(0, 0) == 1);
 
     sysctl_bars = -1;
     sysctl_operator = NULL;
     now += 2;
     assert(hooked_st_signal_bars(0, 0) == 7);
     assert(strcmp(hooked_ctcarrier_name(0, 0), "Native carrier") == 0);
-    assert(hooked_ctcarrier_voip(0, 0) == 1);
 
     sysctl_bars = 0;
     sysctl_operator = "Incomplete sysctl carrier";
@@ -257,7 +277,7 @@ static void check_display_refresh_failure(void) {
 }
 
 int main(void) {
-    orig_st_service_state = original;
+    orig_st_service_state = (IMP)original;
     snapshot.state = 0; snapshot.sim_state = 0; snapshot.reg_state = 0;
     assert(hooked_st_service_state(0, 0) == 7); /* Disabled driver can expose valid OFF. */
     calls = reads = closes = 0;
@@ -304,12 +324,13 @@ int main(void) {
     check_carrier_refresh();
     check_rat_registration();
     check_display_refresh_failure();
+    check_native_voip();
 }
 '''
 with tempfile.TemporaryDirectory() as work:
     test = Path(work) / "cellular.c"
     exe = test.with_suffix("")
-    test.write_text(fixture + abi + carrier_hook + voip_hook + rat_hooks + hooks + cases)
+    test.write_text(fixture + abi + originals + carrier_hooks + rat_hooks + hooks + cases)
     subprocess.run(["clang", "-std=c11", "-Wall", "-Wextra", "-Werror",
                     "-fsanitize=address,undefined", str(test), "-o", str(exe)], check=True)
     subprocess.run([str(exe)], check=True)
