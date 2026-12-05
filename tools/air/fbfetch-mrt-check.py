@@ -77,6 +77,12 @@ def main():
                          log, expected=int(bool(failed)))
             if f"cases=8 failed={failed} pixels={large_pixels}" not in result:
                 raise RuntimeError(f"{log}: incomplete large-target comparison")
+        for flag, mismatches in (([], 0), (["--wrong-data1"], 512)):
+            log = "msaa-wrong.log" if flag else "msaa.log"
+            result = run([work / "macosx-probe", "--metallib", work / "macosx.metallib", "--msaa4", *flag],
+                         log, expected=int(bool(mismatches)))
+            if f"samples=4 compared=512 mismatches={mismatches}" not in result:
+                raise RuntimeError(f"{log}: incomplete per-sample comparison")
         rejected_output = work / "rejected-output"
         (rejected_output / "loaded-pass-normal-0.bgra").mkdir(parents=True)
         run([work / "macosx-probe", "--metallib", work / "macosx.metallib", "--wrong-data1",

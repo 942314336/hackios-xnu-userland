@@ -50,7 +50,7 @@ static void seed_pixel(unsigned target, unsigned x, unsigned y, uint8_t pixel[4]
 }
 
 static id<MTLRenderPipelineState> pipeline(id<MTLDevice> device, id<MTLLibrary> library,
-                                          NSString *fragment)
+                                          NSString *fragment, unsigned samples, unsigned color_count)
 {
     id<MTLFunction> vertex = [[library newFunctionWithName:@"fbf_vertex"] autorelease];
     id<MTLFunction> pixel = [[library newFunctionWithName:fragment] autorelease];
@@ -61,8 +61,8 @@ static id<MTLRenderPipelineState> pipeline(id<MTLDevice> device, id<MTLLibrary> 
     MTLRenderPipelineDescriptor *desc = [[[MTLRenderPipelineDescriptor alloc] init] autorelease];
     desc.vertexFunction = vertex;
     desc.fragmentFunction = pixel;
-    desc.rasterSampleCount = 1;
-    for (unsigned i = 0; i < 2; i++) {
+    desc.rasterSampleCount = samples;
+    for (unsigned i = 0; i < color_count; i++) {
         desc.colorAttachments[i].pixelFormat = MTLPixelFormatBGRA8Unorm;
         desc.colorAttachments[i].blendingEnabled = NO;
         desc.colorAttachments[i].writeMask = MTLColorWriteMaskAll;
@@ -175,14 +175,93 @@ static int run_case(id<MTLDevice> device, id<MTLCommandQueue> queue,
     return mismatches ? 1 : 0;
 }
 
+
+static void draw_triangle(id<MTLRenderCommandEncoder> encoder, id<MTLRenderPipelineState> state)
+{
+    [encoder setRenderPipelineState:state];
+    [encoder drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+}
+
+static int run_msaa(id<MTLDevice> device, id<MTLLibrary> library, id<MTLCommandQueue> queue,
+                    BOOL wrong_data1)
+{
+    if (![device supportsTextureSampleCount:4]) {
+        fprintf(stderr, "fbfetch-mrt: four samples unavailable\n");
+        return 2;
+    }
+    id<MTLRenderPipelineState> seed = pipeline(device, library, @"seed_ms", 4, 2);
+    id<MTLRenderPipelineState> swap = pipeline(device, library, @"swap_ms", 4, 2);
+    id<MTLRenderPipelineState> extract = pipeline(device, library, @"extract_ms", 1, 1);
+    id<MTLCommandBuffer> command = [queue commandBuffer];
+    if (!seed || !swap || !extract || !command) return 2;
+
+    MTLTextureDescriptor *desc = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:
+        MTLPixelFormatBGRA8Unorm width:16 height:4 mipmapped:NO];
+    desc.textureType = MTLTextureType2DMultisample;
+    desc.sampleCount = 4;
+    desc.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
+    desc.storageMode = MTLStorageModePrivate;
+    id<MTLTexture> targets[2], output[2];
+    MTLRenderPassDescriptor *pass = [MTLRenderPassDescriptor renderPassDescriptor];
+    for (unsigned i = 0; i < 2; i++) {
+        targets[i] = [[device newTextureWithDescriptor:desc] autorelease];
+        if (!targets[i]) return 2;
+        pass.colorAttachments[i].texture = targets[i];
+        pass.colorAttachments[i].loadAction = MTLLoadActionClear;
+        pass.colorAttachments[i].storeAction = MTLStoreActionStore;
+    }
+    id<MTLRenderCommandEncoder> encoder = [command renderCommandEncoderWithDescriptor:pass];
+    if (!encoder) return 2;
+    draw_triangle(encoder, seed);
+    if (!wrong_data1) draw_triangle(encoder, swap);
+    [encoder endEncoding];
+
+    desc.textureType = MTLTextureType2D;
+    desc.sampleCount = 1;
+    desc.storageMode = MTLStorageModeShared;
+    for (unsigned i = 0; i < 2; i++) {
+        output[i] = [[device newTextureWithDescriptor:desc] autorelease];
+        if (!output[i]) return 2;
+        pass = [MTLRenderPassDescriptor renderPassDescriptor];
+        pass.colorAttachments[0].texture = output[i];
+        pass.colorAttachments[0].loadAction = MTLLoadActionClear;
+        pass.colorAttachments[0].storeAction = MTLStoreActionStore;
+        encoder = [command renderCommandEncoderWithDescriptor:pass];
+        if (!encoder) return 2;
+        [encoder setFragmentTexture:targets[i] atIndex:0];
+        draw_triangle(encoder, extract);
+        [encoder endEncoding];
+    }
+    [command commit];
+    [command waitUntilCompleted];
+    if (command.status != MTLCommandBufferStatusCompleted || command.error) return 2;
+
+    const unsigned bgra_to_rgba[] = {2, 1, 0, 3};
+    unsigned mismatches = 0;
+    for (unsigned i = 0; i < 2; i++) {
+        uint8_t bytes[16 * 4 * 4];
+        [output[i] getBytes:bytes bytesPerRow:64 fromRegion:MTLRegionMake2D(0, 0, 16, 4) mipmapLevel:0];
+        for (unsigned pixel = 0; pixel < 64; pixel++) {
+            for (unsigned channel = 0; channel < 4; channel++) {
+                bool selected = pixel % 4 == bgra_to_rgba[channel];
+                uint8_t expected = (i ? selected : !selected) ? 255 : 0;
+                mismatches += bytes[pixel * 4 + channel] != expected;
+            }
+        }
+    }
+    printf("fbfetch-mrt: samples=4 compared=512 mismatches=%u\n", mismatches);
+    return mismatches ? 1 : 0;
+}
+
 int main(int argc, char **argv)
 {
     const char *metallib = NULL, *driver = NULL, *output_path = NULL;
-    BOOL wrong_data1 = NO;
+    BOOL wrong_data1 = NO, msaa4 = NO;
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "--metallib") && i + 1 < argc) metallib = argv[++i];
         else if (!strcmp(argv[i], "--driver") && i + 1 < argc) driver = argv[++i];
         else if (!strcmp(argv[i], "--output") && i + 1 < argc) output_path = argv[++i];
+        else if (!strcmp(argv[i], "--msaa4")) msaa4 = YES;
         else if (!strcmp(argv[i], "--large")) {
             width = 2048;
             height = 1536;
@@ -190,11 +269,11 @@ int main(int argc, char **argv)
         }
         else if (!strcmp(argv[i], "--wrong-data1")) wrong_data1 = YES;
         else {
-            fprintf(stderr, "usage: %s --metallib FILE [--driver DYLIB] [--output DIR] [--wrong-data1] [--large]\n", argv[0]);
+            fprintf(stderr, "usage: %s --metallib FILE [--driver DYLIB] [--output DIR] [--wrong-data1] [--large | --msaa4]\n", argv[0]);
             return 2;
         }
     }
-    if (!metallib) return 2;
+    if (!metallib || (msaa4 && (width != 16 || output_path))) return 2;
     signal(SIGALRM, deadline);
     alarm(30);
     setvbuf(stdout, NULL, _IONBF, 0);
@@ -242,11 +321,12 @@ int main(int argc, char **argv)
                 return 2;
             }
             id<MTLCommandQueue> queue = [[device newCommandQueue] autorelease];
-            id<MTLRenderPipelineState> seed = pipeline(device, library, @"fbf_seed");
+            if (msaa4) return run_msaa(device, library, queue, wrong_data1);
+            id<MTLRenderPipelineState> seed = pipeline(device, library, @"fbf_seed", 1, 2);
             id<MTLRenderPipelineState> pass = pipeline(device, library,
-                wrong_data1 ? @"fbf_wrong_data1" : @"fbf_pass");
+                wrong_data1 ? @"fbf_wrong_data1" : @"fbf_pass", 1, 2);
             id<MTLRenderPipelineState> swap = pipeline(device, library,
-                wrong_data1 ? @"fbf_wrong_data1" : @"fbf_swap");
+                wrong_data1 ? @"fbf_wrong_data1" : @"fbf_swap", 1, 2);
             if (!queue || !seed || !pass || !swap) return 2;
             unsigned failed = 0;
             for (unsigned seeded = 0; seeded < 2; seeded++)
