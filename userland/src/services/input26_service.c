@@ -70,6 +70,7 @@ extern IOHIDEventRef IOHIDEventCreateProximtyEvent(CFAllocatorRef allocator, uin
     uint32_t options);
 extern void IOHIDEventAppendEvent(IOHIDEventRef parent, IOHIDEventRef child, uint32_t options);
 extern void IOHIDEventSetIntegerValue(IOHIDEventRef event, uint32_t field, CFIndex value);
+extern void IOHIDEventSetFloatValue(IOHIDEventRef event, uint32_t field, double value);
 
 #define HID_CLIENT_SIMPLE               4       /* a client that only sends */
 #define HID_PAGE_DIGITIZER              0x0d
@@ -96,7 +97,7 @@ extern void IOHIDEventSetIntegerValue(IOHIDEventRef event, uint32_t field, CFInd
 #define FIELD_ALS_RAW_CH0               0xc0001
 #define FIELD_ALS_RAW_CH1               0xc0002
 #define FIELD_ALS_BRIGHTNESS_CHANGED    0xc0005
-#define FIELD_ALS_ILLUMINANCE           0xc000a
+#define FIELD_ALS_ILLUMINANCE           0xc000b
 #define PROXIMITY_MASK_NEAR             0x41
 
 #define ANNIBALE_SENSORS_DEVICE          "/dev/annibale-sensors"
@@ -196,7 +197,7 @@ create_als_event(uint64_t ts, uint32_t lux, uint32_t clear_raw, uint32_t ir_raw)
 	IOHIDEventSetIntegerValue(event, FIELD_ALS_RAW_CH0, (CFIndex)clear_raw);
 	IOHIDEventSetIntegerValue(event, FIELD_ALS_RAW_CH1, (CFIndex)ir_raw);
 	IOHIDEventSetIntegerValue(event, FIELD_ALS_BRIGHTNESS_CHANGED, 0);
-	IOHIDEventSetIntegerValue(event, FIELD_ALS_ILLUMINANCE, ((CFIndex)lux) << 16);
+	IOHIDEventSetFloatValue(event, FIELD_ALS_ILLUMINANCE, lux);
 	return event;
 }
 

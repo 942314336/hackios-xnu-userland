@@ -102,6 +102,7 @@ IOHIDEventRef IOHIDEventCreateProximtyEvent(CFAllocatorRef a, uint64_t ts,
     return event(ts, HID_EVENT_TYPE_PROXIMITY, mask);
 }
 void IOHIDEventSetIntegerValue(IOHIDEventRef ev, uint32_t field, CFIndex value) {}
+void IOHIDEventSetFloatValue(IOHIDEventRef ev, uint32_t field, double value) {}
 static struct payload unpack(IOHIDEventRef e) {
     assert(e && CFDataGetLength((CFDataRef)e) == sizeof(struct payload));
     struct payload p;
