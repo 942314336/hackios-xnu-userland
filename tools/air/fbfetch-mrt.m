@@ -11,8 +11,8 @@
 #include <string.h>
 #include <unistd.h>
 
-enum { Width = 16, Height = 12, Pitch = Width * 4, Bytes = Pitch * Height };
-static const MTLScissorRect Scissor = {3, 2, 9, 7};
+static unsigned width = 16, height = 12;
+static MTLScissorRect scissor = {3, 2, 9, 7};
 
 static void deadline(int signal_number)
 {
@@ -24,6 +24,8 @@ static void deadline(int signal_number)
 
 static void initial_pixel(unsigned texture, unsigned x, unsigned y, uint8_t pixel[4])
 {
+    x ^= x >> 6;
+    y ^= y >> 6;
     pixel[0] = texture ? 255 : 0;
     pixel[1] = (x & 1) ? 255 : 0;
     pixel[2] = (y & 1) ? 255 : 0;
@@ -32,6 +34,8 @@ static void initial_pixel(unsigned texture, unsigned x, unsigned y, uint8_t pixe
 
 static void seed_pixel(unsigned target, unsigned x, unsigned y, uint8_t pixel[4])
 {
+    x ^= x >> 6;
+    y ^= y >> 6;
     if (target == 0) {
         pixel[0] = 0;
         pixel[1] = ((y >> 1) & 1) ? 255 : 0;
@@ -82,10 +86,14 @@ static int run_case(id<MTLDevice> device, id<MTLCommandQueue> queue,
     NSString *name = [NSString stringWithFormat:@"%s-%s-%s", seeded ? "written" : "loaded",
         swapped ? "swap" : "pass", reversed ? "reversed" : "normal"];
     id<MTLTexture> textures[2];
-    uint8_t bytes[Bytes];
+    unsigned pitch = width * 4;
+    size_t length = pitch * height;
+    NSMutableData *storage = [NSMutableData dataWithLength:length];
+    uint8_t *bytes = storage.mutableBytes;
+    if (!bytes) return 2;
     for (unsigned i = 0; i < 2; i++) {
         MTLTextureDescriptor *desc = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:
-            MTLPixelFormatBGRA8Unorm width:Width height:Height mipmapped:NO];
+            MTLPixelFormatBGRA8Unorm width:width height:height mipmapped:NO];
         desc.storageMode = MTLStorageModeShared;
         desc.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
         textures[i] = [[device newTextureWithDescriptor:desc] autorelease];
@@ -93,11 +101,11 @@ static int run_case(id<MTLDevice> device, id<MTLCommandQueue> queue,
             fprintf(stderr, "fbfetch-mrt: texture %u unavailable\n", i);
             return 2;
         }
-        for (unsigned y = 0; y < Height; y++)
-            for (unsigned x = 0; x < Width; x++)
-                initial_pixel(i, x, y, bytes + y * Pitch + x * 4);
-        [textures[i] replaceRegion:MTLRegionMake2D(0, 0, Width, Height) mipmapLevel:0
-            withBytes:bytes bytesPerRow:Pitch];
+        for (unsigned y = 0; y < height; y++)
+            for (unsigned x = 0; x < width; x++)
+                initial_pixel(i, x, y, bytes + y * pitch + x * 4);
+        [textures[i] replaceRegion:MTLRegionMake2D(0, 0, width, height) mipmapLevel:0
+            withBytes:bytes bytesPerRow:pitch];
     }
     MTLRenderPassDescriptor *pass = [MTLRenderPassDescriptor renderPassDescriptor];
     for (unsigned logical = 0; logical < 2; logical++) {
@@ -111,8 +119,8 @@ static int run_case(id<MTLDevice> device, id<MTLCommandQueue> queue,
         fprintf(stderr, "fbfetch-mrt: command/encoder unavailable\n");
         return 2;
     }
-    [encoder setViewport:(MTLViewport){0, 0, Width, Height, 0, 1}];
-    [encoder setScissorRect:Scissor];
+    [encoder setViewport:(MTLViewport){0, 0, width, height, 0, 1}];
+    [encoder setScissorRect:scissor];
     [encoder setCullMode:MTLCullModeNone];
     if (seeded) {
         [encoder setRenderPipelineState:seed_pipeline];
@@ -130,28 +138,28 @@ static int run_case(id<MTLDevice> device, id<MTLCommandQueue> queue,
     }
     unsigned mismatches = 0;
     for (unsigned physical = 0; physical < 2; physical++) {
-        memset(bytes, 0xcc, sizeof(bytes));
-        [textures[physical] getBytes:bytes bytesPerRow:Pitch
-            fromRegion:MTLRegionMake2D(0, 0, Width, Height) mipmapLevel:0];
+        memset(bytes, 0xcc, length);
+        [textures[physical] getBytes:bytes bytesPerRow:pitch
+            fromRegion:MTLRegionMake2D(0, 0, width, height) mipmapLevel:0];
         if (output) {
             NSString *path = [output stringByAppendingPathComponent:
                 [NSString stringWithFormat:@"%@-%u.bgra", name, physical]];
-            if (![[NSData dataWithBytes:bytes length:sizeof(bytes)] writeToFile:path atomically:YES]) {
+            if (![[NSData dataWithBytes:bytes length:length] writeToFile:path atomically:YES]) {
                 fprintf(stderr, "fbfetch-mrt: cannot write readback %s\n", path.UTF8String);
                 return 2;
             }
         }
         unsigned logical = reversed ? 1 - physical : physical;
         unsigned source = swapped ? 1 - logical : logical;
-        for (unsigned y = 0; y < Height; y++) {
-            for (unsigned x = 0; x < Width; x++) {
+        for (unsigned y = 0; y < height; y++) {
+            for (unsigned x = 0; x < width; x++) {
                 uint8_t expected[4];
-                BOOL inside = x >= Scissor.x && x < Scissor.x + Scissor.width &&
-                              y >= Scissor.y && y < Scissor.y + Scissor.height;
+                BOOL inside = x >= scissor.x && x < scissor.x + scissor.width &&
+                              y >= scissor.y && y < scissor.y + scissor.height;
                 if (!inside) initial_pixel(physical, x, y, expected);
                 else if (seeded) seed_pixel(source, x, y, expected);
                 else initial_pixel(reversed ? 1 - source : source, x, y, expected);
-                const uint8_t *got = bytes + y * Pitch + x * 4;
+                const uint8_t *got = bytes + y * pitch + x * 4;
                 if (memcmp(got, expected, 4)) {
                     if (!mismatches)
                         fprintf(stderr, "fbfetch-mrt: %s texture=%u x=%u y=%u BGRA=%u,%u,%u,%u "
@@ -163,7 +171,7 @@ static int run_case(id<MTLDevice> device, id<MTLCommandQueue> queue,
         }
     }
     printf("%s %s pixels=%u mismatches=%u\n", mismatches ? "FAIL" : "PASS", name.UTF8String,
-        Width * Height * 2, mismatches);
+        width * height * 2, mismatches);
     return mismatches ? 1 : 0;
 }
 
@@ -175,9 +183,14 @@ int main(int argc, char **argv)
         if (!strcmp(argv[i], "--metallib") && i + 1 < argc) metallib = argv[++i];
         else if (!strcmp(argv[i], "--driver") && i + 1 < argc) driver = argv[++i];
         else if (!strcmp(argv[i], "--output") && i + 1 < argc) output_path = argv[++i];
+        else if (!strcmp(argv[i], "--large")) {
+            width = 2048;
+            height = 1536;
+            scissor = (MTLScissorRect){3, 2, width - 7, height - 5};
+        }
         else if (!strcmp(argv[i], "--wrong-data1")) wrong_data1 = YES;
         else {
-            fprintf(stderr, "usage: %s --metallib FILE [--driver DYLIB] [--output DIR] [--wrong-data1]\n", argv[0]);
+            fprintf(stderr, "usage: %s --metallib FILE [--driver DYLIB] [--output DIR] [--wrong-data1] [--large]\n", argv[0]);
             return 2;
         }
     }
@@ -238,13 +251,13 @@ int main(int argc, char **argv)
             unsigned failed = 0;
             for (unsigned seeded = 0; seeded < 2; seeded++)
                 for (unsigned swapped = 0; swapped < 2; swapped++)
-                    for (unsigned reversed = 0; reversed < 2; reversed++) {
+                    for (unsigned reversed = 0; reversed < 2; reversed++) @autoreleasepool {
                         int status = run_case(device, queue, seed, swapped ? swap : pass,
                             seeded, swapped, reversed, output);
                         if (status == 2) return 2;
                         failed += status;
                     }
-            printf("fbfetch-mrt: cases=8 failed=%u pixels=%u\n", failed, 8 * Width * Height * 2);
+            printf("fbfetch-mrt: cases=8 failed=%u pixels=%u\n", failed, 8 * width * height * 2);
             return failed ? 1 : 0;
         } @catch (NSException *exception) {
             fprintf(stderr, "fbfetch-mrt: exception %s: %s\n", exception.name.UTF8String,

@@ -17,6 +17,7 @@ vertex float4 fbf_vertex(uint vertex_id [[vertex_id]])
 fragment FetchTargets fbf_seed(float4 position [[position]])
 {
     uint2 p = uint2(position.xy);
+    p ^= p >> 6;
     return {half4(p.x & 1, (p.y >> 1) & 1, 0, 1),
             half4(1 - ((p.x >> 1) & 1), p.y & 1, 1, 0)};
 }

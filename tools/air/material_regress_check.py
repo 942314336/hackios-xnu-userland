@@ -80,7 +80,7 @@ def compare_case(ref_bytes: bytes, test_bytes: bytes, meta: dict,
                     adiff = abs(r_val[c] - t_val[c])
                     if adiff > max_err:
                         max_err = adiff
-                    f16_tol = 2e-3 if meta.get("name") == "glass_fbfetch_c1" else 1e-3
+                    f16_tol = 2e-3 if meta.get("name") in ("glass_fbfetch_c1", "glass_srgb_c1", "glass_bgr10a2_c1") else 1e-3
                     if ulp > 2 and adiff > f16_tol:
                         bad = True
                 if bad:
@@ -182,10 +182,10 @@ def build_and_run_native(work: Path) -> int:
     ref_dir = work / "native-pixels"
     out = run([work / "macosx-probe", "--metallib", work / "macosx.metallib",
                "--output", ref_dir], "native.log")
-    if "cases=18 ok" not in out:
-        raise RuntimeError(f"expected 18 reference cases, got:\n{out}")
+    if "cases=22 ok" not in out:
+        raise RuntimeError(f"expected 22 reference cases, got:\n{out}")
 
-    # Self-comparison must pass with 0 mismatches across all 16 cases.
+    # Self-comparison must pass with 0 mismatches across all reference cases.
     if compare_dirs(ref_dir, ref_dir, allow_fmt94_8bit=False) != 0:
         raise RuntimeError("self-comparison failed")
 
@@ -212,7 +212,7 @@ def build_and_run_native(work: Path) -> int:
         for name in ("macosx.metallib", "iphoneos.metallib", "iphoneos-probe")
     }
     (work / "validation.json").write_text(json.dumps(record, indent=2) + "\n")
-    print("PASS: 18 native material + G3 cases, self-compare ok, negative perturbation caught, signed arm64e iOS probe")
+    print("PASS: 22 native material + G3 cases, self-compare ok, negative perturbation caught, signed arm64e iOS probe")
     return 0
 
 

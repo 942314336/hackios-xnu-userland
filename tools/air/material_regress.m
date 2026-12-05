@@ -242,14 +242,20 @@ run_suite(id<MTLDevice> dev, id<MTLLibrary> lib, id<MTLCommandQueue> q,
 
 	MTLTextureUsage rtUsage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
 
-	/* Category 1: Liquid Glass multi-attachment framebuffer fetch. */
-	{
-		id<MTLTexture> c0 = make_tex(dev, MTLPixelFormatBGRA8Unorm, rtUsage);
+	/* Liquid Glass framebuffer fetch across color attachment formats. */
+	const struct { MTLPixelFormat format; NSString *name; } glass[] = {
+		{ MTLPixelFormatBGRA8Unorm, @"glass_fbfetch" },
+		{ MTLPixelFormatBGRA8Unorm_sRGB, @"glass_srgb" },
+		{ MTLPixelFormatBGR10A2Unorm, @"glass_bgr10a2" },
+	};
+	for (unsigned i = 0; i < sizeof(glass) / sizeof(glass[0]); i++) {
+		id<MTLTexture> c0 = make_tex(dev, glass[i].format, rtUsage);
 		id<MTLTexture> c1 = make_tex(dev, MTLPixelFormatRGBA16Float, rtUsage);
-		fill_bgra_pattern(c0, 1);
+		if (!c0 || !c1) return 2;
+		if (glass[i].format == MTLPixelFormatBGRA8Unorm) fill_bgra_pattern(c0, 1);
 		fill_fp16_pattern(c1);
 		id<MTLRenderPipelineState> p = make_pipe(dev, lib, @"mr_glass_fbfetch",
-		    MTLPixelFormatBGRA8Unorm, MTLPixelFormatRGBA16Float,
+		    glass[i].format, MTLPixelFormatRGBA16Float,
 		    ^(MTLRenderPipelineDescriptor *d) {
 			    d.colorAttachments[0].blendingEnabled = YES;
 			    d.colorAttachments[0].sourceRGBBlendFactor = MTLBlendFactorOne;
@@ -260,7 +266,9 @@ run_suite(id<MTLDevice> dev, id<MTLLibrary> lib, id<MTLCommandQueue> q,
 		if (!p) return 2;
 		MTLRenderPassDescriptor *rp = [MTLRenderPassDescriptor renderPassDescriptor];
 		rp.colorAttachments[0].texture = c0;
-		rp.colorAttachments[0].loadAction = MTLLoadActionLoad;
+		rp.colorAttachments[0].loadAction = glass[i].format == MTLPixelFormatBGRA8Unorm ?
+		    MTLLoadActionLoad : MTLLoadActionClear;
+		rp.colorAttachments[0].clearColor = MTLClearColorMake(0.12, 0.47, 0.68, 0.67);
 		rp.colorAttachments[0].storeAction = MTLStoreActionStore;
 		rp.colorAttachments[1].texture = c1;
 		rp.colorAttachments[1].loadAction = MTLLoadActionLoad;
@@ -272,9 +280,9 @@ run_suite(id<MTLDevice> dev, id<MTLLibrary> lib, id<MTLCommandQueue> q,
 		[enc setFragmentSamplerState:samp atIndex:0];
 		[enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
 		[enc endEncoding];
-		if (commit_and_wait(cb, "glass_fbfetch") != 0) return 2;
-		if (dump_tex(c0, outDir, @"glass_fbfetch_c0", NULL, manifest) != 0) return 2;
-		if (dump_tex(c1, outDir, @"glass_fbfetch_c1", NULL, manifest) != 0) return 2;
+		if (commit_and_wait(cb, glass[i].name.UTF8String) != 0) return 2;
+		if (dump_tex(c0, outDir, [glass[i].name stringByAppendingString:@"_c0"], NULL, manifest) != 0) return 2;
+		if (dump_tex(c1, outDir, [glass[i].name stringByAppendingString:@"_c1"], NULL, manifest) != 0) return 2;
 	}
 
 	/* Category 2: Half-precision Gaussian blur (RGBA16Float). */
